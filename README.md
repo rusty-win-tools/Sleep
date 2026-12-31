@@ -1,0 +1,93 @@
+<p align="center"><img src="docs/images/banner.svg" width="100%" alt="Rusty Sleep: Understand sleep blockers and Windows wake events"></p>
+<h1 align="center"><img src="docs/images/icon.svg" width="40" height="40" align="middle" alt=""> Rusty Sleep</h1>
+<p align="center"><a href="#windows-downloads">Install</a> &middot; <a href="#scan-or-import">Scan or import</a> &middot; <a href="#shortcuts">Shortcuts</a> &middot; <a href="#privacy">Privacy</a> &middot; <a href="#build">Build</a> &middot; <a href="https://github.com/rusty-win-tools/Sleep/blob/main/docs/images/icon.ico?raw=true">Windows icon</a></p>
+
+Sleep is an offline Windows sleep and wake investigator. Check what might be delaying idle sleep now, then explore recorded transitions, durations and wake-source patterns without changing your power settings.
+
+## Windows downloads
+
+Choose the download that matches **Settings > System > About > System type**. No GitHub account is required.
+
+| Your PC | Installer | Portable |
+| --- | --- | --- |
+| Intel or AMD (x64) | [Install x64](https://github.com/rusty-win-tools/Sleep/releases/latest/download/Sleep-windows-x64.msi) | [x64 ZIP](https://github.com/rusty-win-tools/Sleep/releases/latest/download/Sleep-windows-x64.zip) |
+| Windows on Arm (ARM64) | [Install ARM64](https://github.com/rusty-win-tools/Sleep/releases/latest/download/Sleep-windows-arm64.msi) | [ARM64 ZIP](https://github.com/rusty-win-tools/Sleep/releases/latest/download/Sleep-windows-arm64.zip) |
+
+- **Installer:** Close the app before updating. Run the MSI, then open **Rusty Sleep** from Start. It installs for your account only. Uninstall in **Settings > Apps** without removing your data or portable copies.
+- **Portable:** Extract the ZIP to a folder and run `Sleep.exe`. No setup is required.
+
+Find standalone executables and checksums on the [release page](https://github.com/rusty-win-tools/Sleep/releases).
+To verify an MSI, ZIP or EXE, open PowerShell in your download folder and run
+`Get-FileHash .\Sleep-windows-x64.msi -Algorithm SHA256`, replacing the filename with yours.
+Compare the hash with the entry for that filename in `SHA256SUMS.txt` from the same release.
+
+## Scan or import
+
+Choose **Scan this PC** for five read-only `powercfg` checks and a System log query. Each check has its own UTC timestamp and can fail independently. **Open** or drop a Sleep JSON file or System event XML from one computer (not binary EVTX). Imports are limited to 24 MiB and 5,000 matching events. Successful scans and imports replace the current in-memory report.
+
+**Export → Event history** saves normalized events only. **Include power checks** adds the original responses after confirmation. Reopen either JSON format in Sleep.
+
+## Investigate blockers
+
+**Power checks** shows active requests (`/requests`), last wake (`/lastwake`), wake timers (`/waketimers`), devices allowed to wake the PC (`/devicequery wake_armed`) and available sleep states (`/a`). Inspect request categories and original text. A display request is not necessarily a sleep blocker. A scan made while the problem is happening is most useful.
+
+Check whether the requesting app is doing expected work such as playing audio. Save your work and check again later. Recognized wake timers link to the latest earlier event with exactly matching timer-owner text; expiry strings stay in the original Windows format. Armed-device matches link to their recorded wake history. The Power & sleep button opens local Windows Settings even when viewing an imported report. Sleep neither overrides requests nor changes device permissions.
+
+## Read transitions and trends
+
+**Overview** compares the last-wake response with the latest preceding wake within 24 hours, excluding known restart boundaries. Label agreement is not proof; query results never replace a missing historical source. Chart columns cover up to 30 transitions matching the selected mode. The median excludes unknown durations.
+
+**History** filters by date, entry reason, source, mode and missing evidence. Select an entry for timestamps and event IDs. **Wake sources** groups wake text; a matching armed-device name refers only to the captured device list. Select a group to inspect its history.
+
+Power-Troubleshooter event 1 supplies explicit sleep and wake timestamps. The nearest unambiguous Kernel-Power 42 and 107 events within two minutes give additional context. Unmatched kernel transitions and Modern Standby 506/507 pairs are estimated separately, stopping at known shutdown/restart boundaries. Missing endpoints, incompatible Modern Standby scenario IDs, nonpositive durations and kernel-only spans over 30 days are not treated as measured intervals.
+
+## Shortcuts
+
+F5 or Ctrl+R scans; Ctrl+O opens; Ctrl+E exports history; Ctrl+1–5 switches views; Ctrl+F searches History or Wake sources; Tab and Enter select controls and rows; Esc closes details; Ctrl+B toggles the sidebar.
+
+## Privacy
+
+No network, telemetry, continuous monitoring or elevation. Local appearance preferences live under `%LOCALAPPDATA%\Rusty\Sleep`. Event exports contain activity times, source labels, timer owners and event identifiers. Full reports and copied query text may also reveal local paths, account names, device identifiers and tasks. Keep them private.
+
+## Troubleshooting
+
+An unavailable check is not an empty result. Access policy and hardware can block individual commands; review other evidence or import a saved report. Localized output may not match English labels, so the original text is available. The Guide shows skipped events, log errors and capture limits. If the Settings page does not open, search Windows Settings for Power.
+
+## Limitations
+
+Requires Windows 10 or 11 for local checks. The newest 3,000 relevant System events are queried. Retention, hardware support, time changes and missing logs affect coverage. Kernel timing is not low-power residency. A scheduled timer, current blocker or armed device cannot establish a past cause. Unknown wake sources are common on Modern Standby.
+
+## Worksets and offline guide
+
+Open **Worksets** from the sidebar or press **Ctrl+Alt+J**. Search page names,
+saved worksets and the built-in guide. Press Enter to open the first matching page.
+Choose **Build**, add pages in the order you use them, rearrange the steps and
+save a named workset. Reopen it under **Saved** and choose a step to go there.
+Press **Ctrl+Alt+J** again to pick up at the next step. A step changes the view;
+it never automatically runs a command. Up to 24 worksets are stored locally in
+`worksets.txt` alongside appearance settings.
+
+To reuse inputs, drop them into the app first. **Attach last drop** adds up to
+64 local paths to a draft. Saving records the paths in plain text, not the files
+or unsaved changes. Review the list and use **Open inputs in this view** to send
+it through the normal drop handler. Existing format and item limits still apply.
+Removing a workset never removes source files.
+
+From Hub or a shortcut, `Sleep.exe --handoff "C:\Example\Sleep.json"` uses the same import flow as a drop. Open one Sleep JSON export or System event XML document. No live scan runs.
+
+## Build
+
+Use current stable Rust MSVC, Visual Studio C++ build tools and the Windows SDK. `cargo test --locked` uses synthetic fixtures only. Run `.\release.ps1` from the repository root for a release build.
+
+### Build the Windows installer
+
+From the repository root in PowerShell 7.3 or later, with the .NET 8 SDK or newer:
+
+```powershell
+.\release.ps1 -Architecture x64
+.\installer\build.ps1 -Architecture x64
+```
+
+Use `arm64` in both commands for Windows on Arm. The installer script restores WiX 5.0.2
+in a temporary folder and checks the packaged executable against the ZIP before writing
+the MSI to `dist`.
