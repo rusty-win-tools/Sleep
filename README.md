@@ -75,6 +75,23 @@ Removing a workset never removes source files.
 
 From Hub or a shortcut, `Sleep.exe --handoff "C:\Example\Sleep.json"` uses the same import flow as a drop. Open one Sleep JSON export or System event XML document. No live scan runs.
 
+## WinUI 3 preview
+
+The optional WinUI 3 interface uses a local Rust engine. It stores its own settings
+and Worksets under `%LOCALAPPDATA%\Rusty\Sleep.WinUI`. The release downloads
+still use the original interface; some features and shortcuts differ.
+
+From the repository root, with the .NET 10 SDK, Windows App Runtime 2, stable Rust
+for MSVC, Visual C++ tools and the Windows SDK:
+
+```powershell
+dotnet build .\winui\RustySleep.csproj -c Release -r win-x64
+cargo test --locked --release --manifest-path .\winui\engine\Cargo.toml
+```
+
+Open `RustySleep.exe` in the build output. Keep `rusty-sleep-engine.exe` and
+the other output files beside it. Press **Ctrl+Alt+J** for Worksets and help.
+
 ## Build
 
 Use current stable Rust MSVC, Visual Studio C++ build tools and the Windows SDK. `cargo test --locked` uses synthetic fixtures only. Run `.\release.ps1` from the repository root for a release build.
