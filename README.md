@@ -52,7 +52,7 @@ F5 or Ctrl+R scans; Ctrl+O opens; Ctrl+E exports history; Ctrl+1–5 switches vi
 
 ## Privacy
 
-No network, telemetry, continuous monitoring or elevation. Local appearance preferences live under `%LOCALAPPDATA%\Rusty\Sleep.WinUI`. Event exports contain activity times, source labels, timer owners and event identifiers. Full reports and copied query text may also reveal local paths, account names, device identifiers and tasks. Keep them private.
+Sleep reports require no network, telemetry, continuous monitoring or elevation. Local appearance preferences live under `%LOCALAPPDATA%\Rusty\Sleep.WinUI`. Event exports contain activity times, source labels, timer owners and event identifiers. Full reports and copied query text may also reveal local paths, account names, device identifiers and tasks. Keep them private.
 
 ## Troubleshooting
 
@@ -61,6 +61,13 @@ An unavailable check is not an empty result. Access policy and hardware can bloc
 ## Limitations
 
 Requires Windows 10 or 11 for local checks. The newest 3,000 relevant System events are queried. Retention, hardware support, time changes and missing logs affect coverage. Kernel timing is not low-power residency. A scheduled timer, current blocker or armed device cannot establish a past cause. Unknown wake sources are common on Modern Standby.
+
+## App updates
+
+**App updates > Check for updates** compares this copy with the latest stable release on GitHub.
+Turn on **Check automatically** for daily checks while the app is open and an in-app notice for each new version.
+Checks are optional and off by default. They request only this app's public release address, never upload
+your files or install anything. Check preferences and results are saved locally.
 
 ## Worksets and offline guide
 
