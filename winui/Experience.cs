@@ -23,35 +23,108 @@ public sealed partial class MainWindow
         return box;
     }
 
-    private static StackPanel Line(params UIElement[] children)
+    private static TextBlock Note(string text)
     {
-        var panel = Stack(children);
-        panel.Orientation = Orientation.Horizontal;
+        var note = Caption(text);
+        note.TextWrapping = TextWrapping.Wrap;
+        note.TextTrimming = TextTrimming.None;
+        note.IsTextSelectionEnabled = true;
+        return note;
+    }
+
+    private static TextBlock TitleText(string text)
+    {
+        var title = Heading(text);
+        title.TextWrapping = TextWrapping.Wrap;
+        title.TextTrimming = TextTrimming.None;
+        title.IsTextSelectionEnabled = true;
+        return title;
+    }
+
+    private static StackPanel Facts(params (string Name, string Value)[] facts)
+    {
+        var panel = new StackPanel { Spacing = 6 };
+        foreach (var (name, value) in facts)
+        {
+            var field = RustyUi.Cell(value, true);
+            field.TextTrimming = TextTrimming.None;
+            field.TextWrapping = TextWrapping.Wrap;
+            field.IsTextSelectionEnabled = true;
+            panel.Children.Add(RustyUi.Cells((Note(name), 1), (field, 1.5)));
+        }
         return panel;
     }
 
-    private static Grid Columns(params FrameworkElement[] items)
+    private sealed record Column(string Label, double Weight, Func<JsonElement, string> Format, bool Numeric = false);
+
+    private sealed partial class EvidenceList : ListView
     {
-        var grid = new Grid { ColumnSpacing = 12 };
-        foreach (var item in items)
+        private sealed record Entry(JsonElement Item);
+        private readonly Column[] columns;
+        public Grid Labels { get; }
+
+        public EvidenceList(string name, params Column[] columns)
         {
-            Grid.SetColumn(item, grid.ColumnDefinitions.Count);
-            grid.ColumnDefinitions.Add(new ColumnDefinition());
-            grid.Children.Add(item);
+            this.columns = columns;
+            MaxHeight = 220;
+            ItemContainerStyle = StyleFor("ResultItem");
+            AutomationProperties.SetName(this, name);
+            Labels = Cells(columns.Select(c => c.Label).ToArray(), true);
+            Labels.Margin = new Thickness(12, 0, 14, 0);
         }
-        return grid;
+
+        public void Show(IEnumerable<JsonElement> items) => ItemsSource = items.Select(item => new Entry(item)).ToArray();
+
+        private Grid Cells(string[] values, bool header) => RustyUi.Cells(columns.Select((column, i) =>
+        {
+            var field = RustyUi.Cell(values[i], column.Numeric, header);
+            field.TextWrapping = TextWrapping.Wrap;
+            field.MaxLines = 2;
+            return ((FrameworkElement)field, column.Weight);
+        }).ToArray());
+
+        protected override void PrepareContainerForItemOverride(DependencyObject element, object item)
+        {
+            base.PrepareContainerForItemOverride(element, item);
+            if (element is not ListViewItem container || item is not Entry entry) return;
+            var values = columns.Select(c => c.Format(entry.Item)).ToArray();
+            container.Content = Cells(values, false);
+            string label = string.Join("   •   ", columns.Select((c, i) => $"{c.Label}: {values[i]}"));
+            AutomationProperties.SetName(container, label);
+            ToolTipService.SetToolTip(container, label);
+        }
     }
 
-    private static Grid Panel(FrameworkElement header, FrameworkElement body)
+    private static EvidenceList Transitions(string name) => new(name,
+        new("Time · UTC", 1.3, s => s.GetProperty("time").ToString()),
+        new("Mode", 1, s => s.GetProperty("mode").ToString()),
+        new("Elapsed", 1.2, s => Elapsed(Seconds(s)), true));
+
+    private static EvidenceList SourceList(string name) => new(name,
+        new("Wake source", 2.5, s => s.GetProperty("name").ToString()),
+        new("Wakes", .85, s => s.GetProperty("ids").GetArrayLength().ToString("N0"), true));
+
+    private static (ScrollViewer Page, Grid Panes) Browser(FrameworkElement tools, EvidenceList list,
+        ScrollViewer detail, FrameworkElement empty)
     {
-        var grid = new Grid { RowSpacing = 12 };
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        grid.RowDefinitions.Add(new RowDefinition());
-        Grid.SetRow(body, 1);
-        grid.Children.Add(header);
-        grid.Children.Add(body);
-        return grid;
+        var panes = RustyUi.Pair(Card(Stack(list.Labels, list)), detail, 785, 1.08);
+        var page = new ScrollViewer { Content = Stack(tools, empty, panes) };
+        void Fit()
+        {
+            double room = Math.Clamp(page.ActualHeight - tools.ActualHeight - 12, 320, 960);
+            list.MaxHeight = room - 64;
+            detail.MaxHeight = panes.ActualWidth >= 785 ? room : double.PositiveInfinity;
+        }
+        page.SizeChanged += (_, _) => Fit();
+        tools.SizeChanged += (_, _) => Fit();
+        panes.SizeChanged += (_, _) => Fit();
+        return (page, panes);
     }
+
+    private Button OpenPage(string text, int index) => ActionButton(text, () => { GoTo(index); return Task.CompletedTask; });
+
+    private StackPanel MissingReport(string message) => Stack(
+        RustyUi.Empty("\uE708", "No report loaded", message), OpenPage("Go to Overview", 0));
 
     private static ComboBox Choose(string label, params string[] choices) => new()
     {
@@ -83,12 +156,16 @@ public sealed partial class MainWindow
 
     private void BuildPages()
     {
-        var report = Stack(Card(Stack(Heading("Why is this PC awake?"),
-            Body("Run five read-only powercfg checks and look for sleep and wake evidence among up to 3,000 recent System events. Capture while the problem is happening."),
-            Body("Open or drop one Sleep JSON or System event XML from one PC (24 MiB maximum). No elevation, background monitoring or power-setting changes."))));
-        var status = Body("No report loaded.");
+        var report = Stack(RustyUi.Empty("\uE708", "Investigate an unexpected wake",
+            "Scan while the problem is happening to compare current power requests with the recorded sleep and wake history."),
+            RustyUi.Pair(
+                RustyUi.Inset(Stack(Heading("Scan this PC"), Body("Run five read-only powercfg checks and search up to 3,000 recent System events. No elevation, monitoring or power changes."))),
+                RustyUi.Inset(Stack(Heading("Review saved evidence"), Body("Open or drop a Sleep JSON or System event XML file from one PC, up to 24 MiB. Event history alone won’t include live power checks."))), 640));
+        var status = Note("");
+        status.Visibility = Visibility.Collapsed;
         var progress = new ProgressBar { IsIndeterminate = true, Visibility = Visibility.Collapsed };
-        var commands = Line();
+        var commands = RustyUi.Toolbar();
+        var overview = new ScrollViewer();
         bool unsaved = false, stopping = false;
         var cancel = ActionButton("Cancel scan", async () =>
         {
@@ -136,6 +213,8 @@ public sealed partial class MainWindow
             if (unsaved && !await Discard()) return;
             var previous = status.Text;
             if (local) GoTo(0);
+            overview.ChangeView(null, 0, null);
+            status.Visibility = Visibility.Visible;
             status.Text = local ? "Checking requests, wake evidence, timers, devices, sleep states and System events…" : "Correlating transitions…";
             try
             {
@@ -168,7 +247,12 @@ public sealed partial class MainWindow
                 GoTo(0);
             }
             catch { status.Text = previous; throw; }
-            finally { cancel.Visibility = Visibility.Collapsed; stopping = false; }
+            finally
+            {
+                cancel.Visibility = Visibility.Collapsed;
+                status.Visibility = ShowIf(status.Text.Length > 0);
+                stopping = false;
+            }
         }
         async Task Export(bool power)
         {
@@ -187,22 +271,22 @@ public sealed partial class MainWindow
             if (power) unsaved = false;
             Notify($"Saved {Path.GetFileName(path)}. Event history includes timestamps, source labels and timer owners.", InfoBarSeverity.Success);
         }
-        AddPage("Overview", "\uE708", new ScrollViewer { Content = Stack(status, progress, cancel, report) }, commands: commands);
+        overview.Content = Stack(status, progress, cancel, report);
+        AddPage("Overview", "\uE708", overview, commands: commands);
         AddChecks();
         AddHistory();
         AddSources();
-        var coverage = Body("");
+        var coverage = new Border();
         AddPage("Guide", "\uE946", new ScrollViewer { Content = Stack(
-            Card(Stack(Heading("Evidence coverage"), coverage)),
-            Card(Stack(Heading("How transitions match"), Body("Power-Troubleshooter event 1 provides explicit endpoints. Nearby Kernel-Power 42 and 107 events add context. Standalone 42/107 and Modern Standby 506/507 pairs are estimates and do not cross known restart boundaries. Incomplete endpoints remain visible."))),
-            Card(Stack(Heading("Investigate unexpected wakes"), Body("Check requests during the problem. A display request need not prevent idle sleep. Compare the most recent wake with the event source and timer owner. A current request or armed device cannot fill in missing history."))),
-            Card(Stack(Heading("Keep reports private"), Body("One XML document or Sleep JSON from one PC, up to 24 MiB and 5,000 matching events. History includes dates, source labels and timer owners. Full reports also include original responses that can identify local accounts, paths and devices."))),
-            Caption("F5 or Ctrl+R scan   •   Ctrl+O open   •   Ctrl+E save history   •   Ctrl+F search   •   Ctrl+1–5 switch views")) }, () =>
+            RustyUi.Pair(coverage, Card(Stack(Heading("Keyboard shortcuts"),
+                Facts(("Scan", "F5 or Ctrl+R"), ("Open", "Ctrl+O"), ("Save history", "Ctrl+E"), ("Search", "Ctrl+F"), ("Switch views", "Ctrl+1–5")))), 670),
+            RustyUi.Pair(
+                Card(Stack(Heading("How transitions match"), Body("Power-Troubleshooter event 1 provides explicit endpoints. Nearby Kernel-Power 42 and 107 events add context. Standalone 42/107 and Modern Standby 506/507 pairs are estimates and do not cross known restart boundaries. Incomplete endpoints remain visible."))),
+                Card(Stack(Heading("Investigate unexpected wakes"), Body("Check requests during the problem. A display request need not prevent idle sleep. Compare the most recent wake with the event source and timer owner. A current request or armed device cannot fill in missing history."))), 670),
+            Card(Stack(Heading("Keep reports private"), Body("One XML document or Sleep JSON from one PC, up to 24 MiB and 5,000 matching events. History includes dates, source labels and timer owners. Full reports also include original responses that can identify local accounts, paths and devices.")))) }, () =>
         {
-            coverage.Text = _version == 0 ? "Scan or import to check which sources were available." :
-                $"{_sleep.GetProperty("records")} events   •   {_sleep.GetProperty("skipped")} skipped or duplicate   •   {_checks.Count(c => c.GetProperty("success").ValueKind == JsonValueKind.True)} successful checks" +
-                (_sleep.GetProperty("limited").GetBoolean() ? "\nThe 3,000-event query limit was reached. Earlier endpoints may be missing." : "") +
-                (_sleep.GetProperty("log_error").GetString() is string error ? $"\nSystem log unavailable: {error}" : "");
+            coverage.Child = _version == 0 ? RustyUi.Empty("\uE9D2", "Evidence coverage",
+                "Scan or import a report to see which power checks and events were available.") : Card(Coverage());
             return Task.CompletedTask;
         });
         async void ReadPc() => await GuardAsync(() => Busy(() => Load(true)));
@@ -239,6 +323,20 @@ public sealed partial class MainWindow
         };
     }
 
+    private StackPanel Coverage()
+    {
+        int Count(JsonValueKind kind) => _checks.Count(c => c.GetProperty("success").ValueKind == kind);
+        var panel = Stack(Heading("Evidence coverage"), Facts(
+            ("Checks completed", Count(JsonValueKind.True).ToString()),
+            ("Unavailable", Count(JsonValueKind.False).ToString()),
+            ("Not captured", Count(JsonValueKind.Null).ToString()),
+            ("System events", _sleep.GetProperty("records").ToString()),
+            ("Skipped or duplicate", _sleep.GetProperty("skipped").ToString())));
+        if (_sleep.GetProperty("log_error").GetString() is string error) panel.Children.Add(Body($"System log unavailable: {error}"));
+        if (_sleep.GetProperty("limited").GetBoolean()) panel.Children.Add(Note("The 3,000-event query limit was reached. Earlier endpoints may be missing."));
+        return panel;
+    }
+
     private StackPanel CrossCheck()
     {
         var panel = Stack(Heading("Last wake and event history"));
@@ -248,12 +346,14 @@ public sealed partial class MainWindow
             panel.Children.Add(Body("No successful last-wake reading. History uses only recorded source text."));
             return panel;
         }
-        panel.Children.Add(Body($"Query: {Known(check.GetProperty("source"))}\n{check.GetProperty("label")}"));
+        panel.Children.Add(Note(check.GetProperty("label").ToString()));
+        panel.Children.Add(Facts(("Query source", Known(check.GetProperty("source")))));
         if (check.GetProperty("session").ValueKind == JsonValueKind.Number)
         {
             int i = check.GetProperty("session").GetInt32();
             var session = _sessions[i];
-            panel.Children.Add(Body($"Event: {session.GetProperty("end")} UTC    •    {session.GetProperty("source")}"));
+            panel.Children.Add(Facts(("Event source", session.GetProperty("source").ToString()),
+                ("Wake · UTC", Known(session.GetProperty("end")))));
             panel.Children.Add(ActionButton("Inspect recorded wake", () => Inspect(i)));
         }
         return panel;
@@ -262,23 +362,21 @@ public sealed partial class MainWindow
     private void Overview(StackPanel report)
     {
         report.Children.Clear();
-        Border Tile(string title, string key, string hint) => Card(Stack(Caption(title), Heading(Known(_sleep.GetProperty(key))), Body(hint)));
-        report.Children.Add(Columns(Tile("Active requests", "requests", "At check time only"),
-            Tile("Timed transitions", "timed", "Explicit and estimated"), Tile("Unattributed wakes", "missing_wakes", "Wake time, no source")));
-        var coverage = Stack(Heading("Coverage"));
-        int failed = _checks.Count(c => c.GetProperty("success").ValueKind == JsonValueKind.False);
-        int missing = _checks.Count(c => c.GetProperty("success").ValueKind == JsonValueKind.Null);
-        coverage.Children.Add(Body($"Power checks: {5 - failed - missing} successful, {failed} unavailable, {missing} not captured.   •   Skipped events: {_sleep.GetProperty("skipped")}"));
-        if (_sleep.GetProperty("log_error").GetString() is string error) coverage.Children.Add(Body($"System log unavailable: {error}"));
-        if (_sleep.GetProperty("limited").GetBoolean()) coverage.Children.Add(Body("The live query reached its event limit. Older transitions may be missing."));
-        coverage.Children.Add(Line(ActionButton("Power checks", () => { GoTo(1); return Task.CompletedTask; }),
-            ActionButton("Review history", () => { GoTo(2); return Task.CompletedTask; }),
-            ActionButton("Wake sources", () => { GoTo(3); return Task.CompletedTask; })));
-        report.Children.Add(Card(coverage));
-        report.Children.Add(Card(CrossCheck()));
+        Border Tile(string title, string key, string hint) => RustyUi.Metric(title, Known(_sleep.GetProperty(key)), hint);
+        report.Children.Add(RustyUi.Tiles(new[] { Tile("Active requests", "requests", "At check time only"),
+            Tile("Timed transitions", "timed", "Explicit and estimated"), Tile("Unattributed wakes", "missing_wakes", "Wake time, no source") }, 195, 3));
+        var coverage = Coverage();
+        coverage.Children.Add(RustyUi.Toolbar(OpenPage("Power checks", 1), OpenPage("Review history", 2), OpenPage("Wake sources", 3)));
         var mode = Modes();
-        var chart = new Grid { Height = 84, ColumnSpacing = 4 };
-        var info = Body("");
+        mode.Header = null;
+        mode.MinWidth = 176;
+        AutomationProperties.SetName(mode, "Filter chart by mode");
+        var chart = new Grid { Height = 112, ColumnSpacing = 4 };
+        var info = Note("");
+        var legend = Note("Up to 30 recent transitions, oldest first. Paler bars are kernel estimates. Dots indicate unknown durations. Elapsed time is not low-power residency.");
+        var empty = RustyUi.Empty("\uE708", "No transitions to plot", _sessions.Length == 0
+            ? "Check event coverage below or try another report with recorded sleep and wake events."
+            : "Select another mode to review transitions from this report.");
         void Draw()
         {
             chart.Children.Clear();
@@ -287,14 +385,15 @@ public sealed partial class MainWindow
             var seconds = items.Select(Seconds).OfType<long>().Order().ToArray();
             int n = seconds.Length;
             long? median = n == 0 ? null : (seconds[(n - 1) / 2] + seconds[n / 2]) / 2;
-            info.Text = items.Length == 0 ? "No transitions match this mode." :
-                $"{n} timed   •   Median {Elapsed(median)}   •   {seconds.Count(v => v < 300)} under five minutes. Select a column to inspect.";
+            chart.Visibility = info.Visibility = legend.Visibility = ShowIf(items.Length > 0);
+            empty.Visibility = ShowIf(items.Length == 0);
+            info.Text = $"{n} timed   •   Median {Elapsed(median)}   •   {seconds.Count(v => v < 300)} under five minutes. Select a column to inspect.";
             foreach (var item in items)
             {
                 long? value = Seconds(item);
                 var bar = new Border
                 {
-                    Height = Math.Max(1, 80.0 * (value ?? 0) / Math.Max(1L, seconds.LastOrDefault())),
+                    Height = Math.Max(1, 108.0 * (value ?? 0) / Math.Max(1L, seconds.LastOrDefault())),
                     Opacity = value == null ? .2 : item.GetProperty("explicit").GetBoolean() ? 1 : .55,
                     Background = (Brush)Application.Current.Resources["PreviewAccent"]
                 };
@@ -304,7 +403,7 @@ public sealed partial class MainWindow
                     HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
                     VerticalAlignment = VerticalAlignment.Bottom
                 };
-                AutomationProperties.SetName(button, LabelFor(item));
+                AutomationProperties.SetName(button, $"{LabelFor(item)}   •   {item.GetProperty("evidence")}");
                 ToolTipService.SetToolTip(button, $"{LabelFor(item)}\n{item.GetProperty("evidence")}");
                 button.Click += async (_, _) => await Inspect(item.GetProperty("id").GetInt32());
                 Grid.SetColumn(button, chart.ColumnDefinitions.Count);
@@ -314,31 +413,39 @@ public sealed partial class MainWindow
         }
         mode.SelectionChanged += (_, _) => Draw();
         Draw();
-        report.Children.Add(Card(Stack(Heading("Entry to wake"), mode, chart, info,
-            Body("Up to 30 recent transitions, oldest first. Paler bars are kernel estimates. Dots indicate unknown durations. Elapsed time is not low-power residency."))));
+        report.Children.Add(Card(Stack(Row(new Grid(), TitleText("Entry to wake"), mode), info, chart, legend, empty)));
+        report.Children.Add(RustyUi.Pair(Card(CrossCheck()), Card(coverage), 690));
     }
 
     private void AddChecks()
     {
-        var chooser = Choose("Read-only check", "Requests", "Last wake", "Wake timers", "Armed devices", "Sleep states");
+        var chooser = new ListView { MaxHeight = 370, ItemContainerStyle = StyleFor("ResultItem") };
+        AutomationProperties.SetName(chooser, "Read-only power checks");
         var pane = new ScrollViewer();
-        int sequence = 0;
+        var checks = Card(Stack(Heading("Read-only checks"), chooser));
+        checks.VerticalAlignment = VerticalAlignment.Top;
+        var panes = RustyUi.Pair(checks, pane, 710, .42);
+        var missing = MissingReport("Scan this PC or open a full Sleep report to review the powercfg responses.");
+        var page = new ScrollViewer { Content = Stack(missing, panes) };
+        page.SizeChanged += (_, e) => pane.MaxHeight = e.NewSize.Width >= 710 ? Math.Max(340, e.NewSize.Height) : double.PositiveInfinity;
+        int sequence = 0, seen = 0;
+        bool setting = false;
         async Task Show()
         {
             int i = chooser.SelectedIndex, token = ++sequence, report = _version;
-            if (i < 0) return;
-            if (_checks.Length == 0) { pane.Content = Body("Scan or open a report on Overview."); return; }
+            if (i < 0 || i >= _checks.Length) return;
             var meta = _checks[i];
-            pane.Content = Body("Loading check results…");
+            pane.Content = Note("Loading check results…");
             var data = await CallAsync(new { op = "check", index = i });
             if (token != sequence || report != _version) return;
-            var content = Stack(Heading($"powercfg {meta.GetProperty("command")}"), Body(meta.GetProperty("help").ToString()));
-            if (meta.GetProperty("at").GetString() is string at) content.Children.Add(Caption($"Checked {at} UTC"));
+            var content = Stack(TitleText($"powercfg {meta.GetProperty("command")}"), Body(meta.GetProperty("help").ToString()));
+            if (meta.GetProperty("at").GetString() is string at) content.Children.Add(Note($"Checked {at} UTC"));
             pane.Content = Card(content);
             pane.ChangeView(null, 0, null);
             if (data.TryGetProperty("error", out var error))
             {
-                content.Children.Add(Body($"Unavailable, not an empty result. {error}"));
+                content.Children.Add(RustyUi.Inset(Stack(Heading("No reading available"), Body(error.ToString()),
+                    Note("An unavailable check does not mean the result was empty."))));
                 return;
             }
             if (i == 0)
@@ -349,19 +456,25 @@ public sealed partial class MainWindow
                         ? "Windows listed no active requests at this instant." : "Request categories were not recognized. Check the original Windows text."));
                 else
                 {
-                    var list = new ListView { MaxHeight = 188, ItemsSource = entries.Select(r => $"{r.GetProperty("category")}   •   {r.GetProperty("owner")}").ToArray() };
-                    var reason = Body("");
-                    AutomationProperties.SetName(list, "Requesting processes and drivers");
+                    var list = new EvidenceList("Requesting processes and drivers",
+                        new("Request", 1, r => r.GetProperty("category").ToString()),
+                        new("Owner", 2.3, r => r.GetProperty("owner").ToString()));
+                    list.Show(entries);
+                    var reason = Stack();
                     list.SelectionChanged += (_, _) =>
                     {
                         if (list.SelectedIndex < 0) return;
                         var r = entries[list.SelectedIndex];
-                        reason.Text = $"{r.GetProperty("effect")}\n{r.GetProperty("owner")}\n{r.GetProperty("reason")}";
+                        reason.Children.Clear();
+                        reason.Children.Add(TitleText(r.GetProperty("effect").ToString()));
+                        reason.Children.Add(Body(r.GetProperty("owner").ToString()));
+                        reason.Children.Add(Note(r.GetProperty("reason").ToString()));
                     };
+                    content.Children.Add(list.Labels);
                     content.Children.Add(list);
-                    content.Children.Add(reason);
+                    content.Children.Add(RustyUi.Inset(reason));
                     list.SelectedIndex = 0;
-                    content.Children.Add(Caption("Check for expected activity such as playback, save your work and scan again later. Avoid overriding unfamiliar requests."));
+                    content.Children.Add(Note("Check for expected activity such as playback, save your work and scan again later. Avoid overriding unfamiliar requests."));
                 }
             }
             if (i == 1) content.Children.Add(CrossCheck());
@@ -371,25 +484,29 @@ public sealed partial class MainWindow
                 if (timers.Length == 0) content.Children.Add(Body("No timer owner could be identified. Review the original response."));
                 else
                 {
-                    var list = new ListView { MaxHeight = 190, ItemsSource = timers.Select(t => t.GetProperty("owner").ToString()).ToArray() };
-                    AutomationProperties.SetName(list, "Timer owners");
+                    var list = new EvidenceList("Timer owners", new("Owner", 1.7, t => t.GetProperty("owner").ToString()),
+                        new("Expires as reported", 1, t => Known(t.GetProperty("expires")), true));
+                    list.Show(timers);
                     var selected = Stack();
                     list.SelectionChanged += (_, _) =>
                     {
                         selected.Children.Clear();
                         if (list.SelectedIndex < 0) return;
                         var timer = timers[list.SelectedIndex];
-                        selected.Children.Add(Body($"{timer.GetProperty("owner")}\nExpires {timer.GetProperty("expires")} (as reported, not converted to UTC)"));
+                        selected.Children.Add(Body(timer.GetProperty("owner").ToString()));
+                        selected.Children.Add(Note($"Expires {Known(timer.GetProperty("expires"))} (as reported, not converted to UTC)"));
                         if (timer.GetProperty("session").ValueKind == JsonValueKind.Number)
                         {
                             int id = timer.GetProperty("session").GetInt32();
-                            selected.Children.Add(ActionButton($"Same owner • {_sessions[id].GetProperty("time")} UTC", () => Inspect(id)));
+                            selected.Children.Add(Note($"Same owner · {_sessions[id].GetProperty("time")} UTC"));
+                            selected.Children.Add(ActionButton("Inspect matching transition", () => Inspect(id)));
                         }
-                        else selected.Children.Add(Caption("No exact earlier timer-owner match in this report."));
+                        else selected.Children.Add(Note("No exact earlier timer-owner match in this report."));
                     };
+                    content.Children.Add(list.Labels);
                     content.Children.Add(list);
-                    content.Children.Add(selected);
-                    content.Children.Add(Caption("A matching owner does not identify a particular scheduled task."));
+                    content.Children.Add(RustyUi.Inset(selected));
+                    content.Children.Add(Note("A matching owner does not identify a particular scheduled task."));
                     list.SelectedIndex = 0;
                 }
             }
@@ -399,9 +516,9 @@ public sealed partial class MainWindow
                 if (armed.Length == 0) content.Children.Add(Body("No exact device label also appears in recorded wake sources."));
                 else
                 {
-                    var matches = new ListView { MaxHeight = 190, ItemsSource = armed.Select(x =>
-                        $"{x.s.GetProperty("ids").GetArrayLength()} wakes   •   {x.s.GetProperty("name")}").ToArray() };
-                    AutomationProperties.SetName(matches, "Armed devices also named in history");
+                    var matches = SourceList("Armed devices also named in history");
+                    matches.Show(armed.Select(x => x.s));
+                    content.Children.Add(matches.Labels);
                     content.Children.Add(matches);
                     matches.SelectedIndex = 0;
                     content.Children.Add(ActionButton("Filter history to this source", () =>
@@ -411,13 +528,15 @@ public sealed partial class MainWindow
             if (i == 4)
             {
                 var states = data.GetProperty("states").EnumerateArray().Select(s => s.ToString()).ToArray();
-                content.Children.Add(Body(states.Length == 0 ? "Review Windows’ original list below." : "Available: " + string.Join(", ", states)));
+                if (states.Length == 0) content.Children.Add(Body("Review Windows’ original list below."));
+                else content.Children.Add(Stack(Heading("Available sleep states"), RustyUi.Toolbar(states.Select(RustyUi.Badge).ToArray())));
             }
             var raw = Body(data.GetProperty("raw").ToString());
             raw.FontFamily = new FontFamily("Consolas");
             content.Children.Add(new Expander
             {
-                Header = "Original Windows response  •  May contain private details", Content = raw,
+                Header = new TextBlock { Text = "Original Windows response  •  May contain private details", TextWrapping = TextWrapping.Wrap },
+                Content = new ScrollViewer { MaxHeight = 320, Content = raw },
                 HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch
             });
             content.Children.Add(ActionButton("Copy query output", async () =>
@@ -431,8 +550,39 @@ public sealed partial class MainWindow
                 Notify("Query output copied locally.");
             }));
         }
-        chooser.SelectionChanged += async (_, _) => await GuardAsync(Show);
-        AddPage("Power checks", "\uE945", Panel(chooser, pane), Show, ActionButton("Power & sleep settings", async () =>
+        chooser.SelectionChanged += async (_, _) => { if (!setting) await GuardAsync(Show); };
+        async Task OpenChecks()
+        {
+            missing.Visibility = ShowIf(_checks.Length == 0);
+            panes.Visibility = ShowIf(_checks.Length > 0);
+            if (_checks.Length == 0) return;
+            if (seen != _version)
+            {
+                int selected = Math.Max(0, chooser.SelectedIndex);
+                setting = true;
+                chooser.Items.Clear();
+                foreach (var check in _checks)
+                {
+                    var state = check.GetProperty("success").ValueKind switch
+                    {
+                        JsonValueKind.True => "Completed",
+                        JsonValueKind.False => "Unavailable",
+                        _ => "Not captured"
+                    };
+                    string name = check.GetProperty("name").ToString();
+                    var row = Stack(Heading(name), Caption(state));
+                    row.Spacing = 1;
+                    var item = new ListViewItem { Content = row };
+                    AutomationProperties.SetName(item, $"{name}: {state}");
+                    chooser.Items.Add(item);
+                }
+                chooser.SelectedIndex = Math.Min(selected, _checks.Length - 1);
+                setting = false;
+                seen = _version;
+            }
+            await Show();
+        }
+        AddPage("Power checks", "\uE945", page, OpenChecks, ActionButton("Power & sleep settings", async () =>
         {
             if (!await ConfirmAsync("Open power settings on this PC?",
                 "This opens local Windows Settings even if the report came from a different computer. Sleep will not change any settings.", "Open Settings")) return;
@@ -448,13 +598,17 @@ public sealed partial class MainWindow
         var mode = Modes();
         var evidence = Choose("Evidence", "All", "Under 5 minutes", "Unknown source", "No duration", "Kernel estimate");
         var order = Choose("Order", "Latest first", "Longest first", "Shortest first");
-        var info = Body("");
-        var list = new ListView();
-        AutomationProperties.SetName(list, "Sleep and wake transitions");
+        var info = Note("");
+        var list = Transitions("Sleep and wake transitions");
         var detail = new ScrollViewer();
+        var tools = Card(Stack(RustyUi.Tiles(new FrameworkElement[] { query, mode, evidence, order }, 175, 4), info));
+        var empty = new Border();
+        var (page, panes) = Browser(tools, list, detail, empty);
         JsonElement[] rows = [];
+        bool resetting = false;
         void Render(int? focus = null)
         {
+            if (resetting) return;
             bool Contains(JsonElement v) => v.ToString().Contains(query.Text.Trim(), StringComparison.OrdinalIgnoreCase);
             var available = _limitSource is int index ?
                 _sources[index].GetProperty("ids").EnumerateArray().Select(id => _sessions[id.GetInt32()]) : _sessions.Reverse();
@@ -476,11 +630,18 @@ public sealed partial class MainWindow
                 _ => items
             }).ToArray();
             detail.Content = null;
-            list.ItemsSource = rows.Select(LabelFor).ToArray();
-            info.Text = rows.Length == 0 ? "No matching transitions. Clear filters or open another report on Overview."
-                : $"{rows.Length} transitions   •   All times UTC   •   Select one to examine the event evidence.";
+            list.Show(rows);
+            info.Text = $"{rows.Length:N0} transitions   •   All times UTC   •   Select one to examine event evidence.";
             if (_limitSource is int limited) info.Text += $"\nSource: {_sources[limited].GetProperty("name")}";
-            if (rows.Length == 0) return;
+            panes.Visibility = ShowIf(rows.Length > 0);
+            empty.Visibility = ShowIf(rows.Length == 0);
+            if (rows.Length == 0)
+            {
+                empty.Child = _version == 0 ? MissingReport("Scan or open a report on Overview to inspect sleep and wake events.")
+                    : RustyUi.Empty("\uE81C", "No matching transitions", _sessions.Length > 0
+                        ? "Reset filters or try a different date, reason or source." : "Check event coverage on Overview or open a report with System events.");
+                return;
+            }
             list.SelectedIndex = Math.Max(0, Array.FindIndex(rows, s => s.GetProperty("id").GetInt32() == focus));
             if (focus.HasValue) list.ScrollIntoView(list.SelectedItem);
         }
@@ -489,12 +650,13 @@ public sealed partial class MainWindow
             int i = list.SelectedIndex;
             if (i < 0 || i >= rows.Length) return;
             var s = rows[i];
-            var panel = Stack(Heading($"{s.GetProperty("mode")}   •   {Elapsed(Seconds(s))}"),
-                Body($"{s.GetProperty("evidence")}\nEntered   {Known(s.GetProperty("start"))}\nWoke   {Known(s.GetProperty("end"))}"),
-                Body($"Entry reason   {s.GetProperty("reason")}\nWake source   {s.GetProperty("source")}"));
+            var panel = Stack(RustyUi.Toolbar(TitleText(s.GetProperty("mode").ToString()), RustyUi.Badge(Elapsed(Seconds(s)))),
+                Note(s.GetProperty("evidence").ToString()),
+                Facts(("Entered · UTC", Known(s.GetProperty("start"))), ("Woke · UTC", Known(s.GetProperty("end"))),
+                    ("Entry reason", Known(s.GetProperty("reason"))), ("Wake source", Known(s.GetProperty("source")))));
             int selected = s.GetProperty("id").GetInt32();
             if (s.GetProperty("wake_unknown").GetBoolean())
-                panel.Children.Add(Caption("No source text was recorded. Current requests, timers and devices cannot fill this gap."));
+                panel.Children.Add(Note("No source text was recorded. Current requests, timers and devices cannot fill this gap."));
             var cross = _sleep.GetProperty("cross");
             if (cross.ValueKind == JsonValueKind.Object && cross.GetProperty("session").ValueKind == JsonValueKind.Number &&
                 cross.GetProperty("session").GetInt32() == selected)
@@ -510,32 +672,41 @@ public sealed partial class MainWindow
             panel.Children.Add(Heading("System log evidence"));
             foreach (var e in s.GetProperty("events").EnumerateArray())
             {
-                var text = $"{e.GetProperty("provider")}   •   Event {e.GetProperty("id")}\n{e.GetProperty("logged")} UTC";
+                var record = Stack(TitleText($"{e.GetProperty("provider")}   •   Event {e.GetProperty("id")}"),
+                    Note($"{e.GetProperty("logged")} UTC"));
+                var fields = new List<(string, string)>();
                 foreach (string key in new[] { "record", "timer", "reason", "type", "state", "scenario", "activity" })
-                    if (e.GetProperty(key).ValueKind != JsonValueKind.Null) text += $"\n{key}: {e.GetProperty(key)}";
-                panel.Children.Add(Body(text));
+                    if (e.GetProperty(key).ValueKind != JsonValueKind.Null)
+                        fields.Add((char.ToUpperInvariant(key[0]) + key[1..], e.GetProperty(key).ToString()));
+                if (fields.Count > 0) record.Children.Add(Facts(fields.ToArray()));
+                panel.Children.Add(RustyUi.Inset(record));
             }
-            panel.Children.Add(Caption("Log times are UTC. Explicit event 1 timestamps take precedence. Kernel-only elapsed times do not measure sleep residency."));
+            panel.Children.Add(Note("Log times are UTC. Explicit event 1 timestamps take precedence. Kernel-only elapsed times do not measure sleep residency."));
             detail.Content = Card(panel);
             detail.ChangeView(null, 0, null);
         };
         query.TextChanged += (_, _) => Render();
         foreach (var selector in new[] { mode, evidence, order }) selector.SelectionChanged += (_, _) => Render();
         int seen = 0;
+        void ClearFields()
+        {
+            resetting = true;
+            query.Text = "";
+            mode.SelectedIndex = order.SelectedIndex = evidence.SelectedIndex = 0;
+            resetting = false;
+        }
         void Reset()
         {
             _limitSource = null;
-            query.Text = "";
-            mode.SelectedIndex = order.SelectedIndex = evidence.SelectedIndex = 0;
+            ClearFields();
             Render();
         }
         query.KeyDown += (_, args) => { if (args.Key == VirtualKey.Escape) Reset(); };
-        AddPage("History", "\uE81C", Panel(Stack(Columns(query, mode, evidence, order), info), Columns(list, detail)), () =>
+        AddPage("History", "\uE81C", page, () =>
         {
             if (_focusSession.HasValue || seen != _version)
             {
-                query.Text = "";
-                mode.SelectedIndex = order.SelectedIndex = evidence.SelectedIndex = 0;
+                ClearFields();
                 seen = _version;
             }
             Render(_focusSession);
@@ -549,10 +720,13 @@ public sealed partial class MainWindow
         var query = new TextBox { Header = "Find a wake source", PlaceholderText = "Device or source label" };
         _search[3] = query;
         var armed = new CheckBox { Content = "Captured armed devices only" };
-        var info = Body("");
-        var list = new ListView();
+        var info = Note("");
+        var list = SourceList("Wake sources ranked by occurrences");
         var detail = new ScrollViewer();
-        AutomationProperties.SetName(list, "Wake sources ranked by occurrences");
+        armed.VerticalAlignment = VerticalAlignment.Bottom;
+        var tools = Card(Stack(RustyUi.Pair(query, armed, 570, 1.3), info));
+        var empty = new Border();
+        var (page, panes) = Browser(tools, list, detail, empty);
         int[] ids = [];
         void Show()
         {
@@ -560,14 +734,18 @@ public sealed partial class MainWindow
                 _sources[i].GetProperty("name").ToString().Contains(query.Text.Trim(), StringComparison.OrdinalIgnoreCase) &&
                 (armed.IsChecked != true || _sources[i].GetProperty("armed").GetBoolean())).ToArray();
             detail.Content = null;
-            list.ItemsSource = ids.Select(i => $"{_sources[i].GetProperty("ids").GetArrayLength()} wakes    •    {_sources[i].GetProperty("name")}").ToArray();
-            info.Text = ids.Length == 0 ? "No matching wake sources. Check filters and event coverage."
-                : "Counts use wake events, not powercfg. An armed-device label match is not proof of causation.";
+            list.Show(ids.Select(i => _sources[i]));
+            info.Text = $"{ids.Length:N0} sources   •   Counts use wake events, not powercfg. An armed-device label match is not proof of causation.";
+            panes.Visibility = ShowIf(ids.Length > 0);
+            empty.Visibility = ShowIf(ids.Length == 0);
             if (ids.Length != 0)
             {
                 list.SelectedIndex = Math.Max(0, Array.FindIndex(ids, i => i == _focusSource));
                 if (_focusSource.HasValue) list.ScrollIntoView(list.SelectedItem);
             }
+            else empty.Child = _version == 0 ? MissingReport("Scan or open a report to examine the source labels recorded by Windows.")
+                : RustyUi.Empty("\uE9D2", "No matching wake sources", _sources.Length > 0
+                    ? "Clear your search or include sources that weren’t captured as armed." : "Check the report’s event coverage on Overview.");
         }
         list.SelectionChanged += (_, _) =>
         {
@@ -576,26 +754,36 @@ public sealed partial class MainWindow
             var source = _sources[sourceId];
             var sessions = source.GetProperty("ids").EnumerateArray().Select(e => e.GetInt32()).ToArray();
             var median = source.GetProperty("median");
-            var times = new ListView { ItemsSource = sessions.Select(i => LabelFor(_sessions[i])).ToArray(), MaxHeight = 300 };
-            AutomationProperties.SetName(times, "Transitions for this source");
+            var times = Transitions("Transitions for this source");
+            times.Show(sessions.Select(i => _sessions[i]));
             var open = ActionButton("Inspect selected transition", () => times.SelectedIndex < 0 ? Task.CompletedTask : Inspect(sessions[times.SelectedIndex]));
             times.SelectedIndex = 0;
             var frequency = new ProgressBar { Maximum = _sources[0].GetProperty("ids").GetArrayLength(), Value = sessions.Length };
             AutomationProperties.SetName(frequency, "Wake occurrences relative to the most frequent source");
-            detail.Content = Card(Stack(Heading("Recorded wake source"), Body(source.GetProperty("name").ToString()), frequency,
-                Body($"Latest   {source.GetProperty("latest")} UTC\nMedian interval   {Elapsed(median.ValueKind == JsonValueKind.Number ? median.GetInt64() : null)}\n" +
-                    (source.GetProperty("armed").GetBoolean() ? "Matched the armed list at scan time." : "No confirmed armed-list match.")),
-                ActionButton("Filter history to this source", () => SourceHistory(sourceId)), times, open));
+            detail.Content = Card(Stack(TitleText(source.GetProperty("name").ToString()),
+                Note($"{sessions.Length:N0} wakes · Most frequent source: {_sources[0].GetProperty("ids").GetArrayLength():N0}"), frequency,
+                Facts(("Latest · UTC", source.GetProperty("latest").ToString()),
+                    ("Median interval", Elapsed(median.ValueKind == JsonValueKind.Number ? median.GetInt64() : null))),
+                Note(source.GetProperty("armed").GetBoolean() ? "Matched the armed list at scan time." : "No confirmed armed-list match."),
+                ActionButton("Filter history to this source", () => SourceHistory(sourceId)), times.Labels, times, open));
+            detail.ChangeView(null, 0, null);
         };
         query.TextChanged += (_, _) => Show();
         armed.Click += (_, _) => Show();
         int seen = 0;
-        AddPage("Wake sources", "\uE9D2", Panel(Stack(Columns(query, armed), info), Columns(list, detail)), () =>
+        void Reset()
+        {
+            armed.IsChecked = false;
+            query.Text = "";
+            Show();
+        }
+        query.KeyDown += (_, args) => { if (args.Key == VirtualKey.Escape) Reset(); };
+        AddPage("Wake sources", "\uE9D2", page, () =>
         {
             if (_focusSource.HasValue || seen != _version) { query.Text = ""; armed.IsChecked = false; seen = _version; }
             Show();
             _focusSource = null;
             return Task.CompletedTask;
-        });
+        }, ActionButton("Reset filters", () => { Reset(); return Task.CompletedTask; }));
     }
 }
